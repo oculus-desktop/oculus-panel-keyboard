@@ -1,13 +1,13 @@
 project(
     'keyboard',
     'vala', 'c',
-    version: '2.4.2',
+    version: '27.0',
     meson_version: '>= 0.58.0'
 )
 
 i18n = import('i18n')
 gnome = import('gnome')
-gettext_name = 'io.elementary.panel.' + meson.project_name()
+gettext_name = 'com.oculusdesktop.panel.' + meson.project_name()
 
 prefix = get_option('prefix')
 libdir = prefix / get_option('libdir')

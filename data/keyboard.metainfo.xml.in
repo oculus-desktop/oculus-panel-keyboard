@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2019-2024 elementary, Inc. <contact@elementary.io> -->
 <component type="addon">
-  <id>io.elementary.panel.keyboard</id>
-  <extends>io.elementary.wingpanel</extends>
-  <translation type="gettext">io.elementary.panel.keyboard</translation>
+  <id>com.oculusdesktop.panel.keyboard</id>
+  <extends>com.oculusdesktop.wingpanel</extends>
+  <translation type="gettext">com.oculusdesktop.panel.keyboard</translation>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0+</project_license>
 
@@ -30,6 +30,11 @@
   <project_group>Oculus Desktop</project_group>
 
   <releases>
+    <release version="27.0" date="2026-12-05" urgency="medium">
+      <description>
+        <p>Part of Oculus Desktop 27.0.</p>
+      </description>
+    </release>
     <release version="2.4.2" date="2024-08-21" urgency="medium">
       <description>
         <p>Minor updates:</p>
