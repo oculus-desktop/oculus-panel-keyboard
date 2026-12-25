@@ -199,8 +199,9 @@ void test_lock_keys () {
     AtomicInt.set (ref gala.caps, 1);
     AtomicInt.set (ref gala.num, 1);
     gala.caps_lock_state_changed ();
-    wait_until (() => numlock.reveal_child && capslock.reveal_child && capslock.margin_end == 6);
-    assert (numlock.margin_end == 6);
+    // Updates are asynchronous and overlap: wait for the settled state of both
+    wait_until (() => numlock.reveal_child && capslock.reveal_child
+        && capslock.margin_end == 6 && numlock.margin_end == 6);
 
     // The person can ask not to be told about either
     own.set_boolean ("capslock", false);
