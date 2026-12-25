@@ -261,15 +261,7 @@ int main (string[] args) {
     }
     Granite.init ();
     Test.init (ref args);
-    // Every critical fails the test but one, a known fault of the program: LayoutButton binds its "active" to
-    // Wingpanel.PopoverMenuItem, which has no such property.
-    Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR);
-    Log.set_default_handler ((domain, level, message) => {
-        Log.default_handler (domain, level, message);
-        if (LogLevelFlags.LEVEL_CRITICAL in level && !("no property called 'active'" in message)) {
-            Process.abort ();
-        }
-    });
+    Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
 
     gala = new FakeGala ();
     new Thread<void*> ("gala", serve_gala);
@@ -279,8 +271,7 @@ int main (string[] args) {
 
     sources = new GLib.Settings ("org.gnome.desktop.input-sources");
     own = new GLib.Settings ("io.elementary.wingpanel.keyboard");
-    // With no layout at all (the schema's default) the icon text cannot be cut to two letters
-    set_sources ("[('xkb', 'us')]");
+    // Starts with no layout at all, the schema's default
     indicator = new Keyboard.Indicator (SESSION);
     display = indicator.get_display_widget ();
     assert (indicator.get_display_widget () == display);

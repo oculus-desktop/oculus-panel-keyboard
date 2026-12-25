@@ -110,7 +110,9 @@ public class Keyboard.Indicator : Wingpanel.Indicator {
     }
 
     private async void update_visibility () {
-        layouts_icon.label = popover_widget.current_language_code[0:2];
+        // Empty when there is no layout at all, which is the default of the input sources setting
+        unowned var code = popover_widget.current_language_code;
+        layouts_icon.label = code.length > 2 ? code[0:2] : code;
         layouts_revealer.reveal_child = popover_widget.has_multiple_layouts () || settings.get_boolean ("always-show-layout");
 
         if (desktop_integration != null) {

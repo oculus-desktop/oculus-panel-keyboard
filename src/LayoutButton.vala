@@ -32,7 +32,5 @@ public class Keyboard.Widgets.LayoutButton : Granite.Bin {
         };
 
         child = button;
-
-        bind_property ("active", button, "active", BIDIRECTIONAL);
     }
 }
