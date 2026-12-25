@@ -52,7 +52,7 @@ delegate bool Condition ();
 void wait_until (Condition condition) {
     var timer = new Timer ();
     while (!condition ()) {
-        assert (timer.elapsed () < 10);
+        assert_cmpfloat (timer.elapsed (), CompareOperator.LT, 10);
         if (!MainContext.default ().iteration (false)) {
             Thread.usleep (2000);
         }
@@ -84,7 +84,7 @@ string viewer_log;
 // The three revealers of the panel icon: num lock, caps lock, layout
 Gtk.Revealer revealer (int i) {
     var found = all (display, typeof (Gtk.Revealer));
-    assert (found.length == 3);
+    assert_cmpint (found.length, CompareOperator.EQ, 3);
     return (Gtk.Revealer) found[i];
 }
 
@@ -99,7 +99,7 @@ GenericArray<Gtk.Widget> buttons () {
 
 Keyboard.Widgets.LayoutButton button (int i) {
     var found = buttons ();
-    assert (i < found.length);
+    assert_cmpint (i, CompareOperator.LT, found.length);
     return (Keyboard.Widgets.LayoutButton) found[i];
 }
 
@@ -128,16 +128,16 @@ Wingpanel.PopoverMenuItem? menu_item (Gtk.Widget root, string text) {
 void test_one_layout () {
     set_sources ("[('xkb', 'us')]");
     wait_until (() => buttons ().length == 1);
-    assert (button (0).label == "English (US)");
-    assert (button (0).active);
+    assert_cmpstr (button (0).label, CompareOperator.EQ, "English (US)");
+    assert_true (button (0).active);
     // Nothing to say with one layout and no lock keys: the whole indicator is hidden
     wait_until (() => !indicator.visible);
-    assert (popover.get_current_description () == "Keyboard Layout: English (US)");
+    assert_cmpstr (popover.get_current_description (), CompareOperator.EQ, "Keyboard Layout: English (US)");
 
     // Unless the person wants the layout always shown
     own.set_boolean ("always-show-layout", true);
     wait_until (() => indicator.visible && revealer (2).reveal_child);
-    assert (layout_code () == "us");
+    assert_cmpstr (layout_code (), CompareOperator.EQ, "us");
     own.set_boolean ("always-show-layout", false);
     wait_until (() => !indicator.visible);
 }
@@ -146,26 +146,26 @@ void test_layout_names () {
     // Variants are looked up under their layout; unknown ones fall back to the code; underscores are not mnemonics
     set_sources ("[('xkb', 'us+dvorak'), ('xkb', 'de'), ('xkb', 'zz+no_such'), ('ibus', 'mozc-jp')]");
     wait_until (() => buttons ().length == 3);
-    assert (button (0).label == "English (Dvorak)");
-    assert (button (1).label == "German");
-    assert (button (2).label == "zz (no__such)");
+    assert_cmpstr (button (0).label, CompareOperator.EQ, "English (Dvorak)");
+    assert_cmpstr (button (1).label, CompareOperator.EQ, "German");
+    assert_cmpstr (button (2).label, CompareOperator.EQ, "zz (no__such)");
     wait_until (() => indicator.visible && revealer (2).reveal_child);
-    assert (popover.get_name_for_xkb_layout ("de", null) == "German");
-    assert (popover.get_name_for_xkb_layout ("zz", null) == null);
+    assert_cmpstr (popover.get_name_for_xkb_layout ("de", null), CompareOperator.EQ, "German");
+    assert_null (popover.get_name_for_xkb_layout ("zz", null));
 }
 
 void test_switching () {
     set_sources ("[('xkb', 'us+dvorak'), ('xkb', 'de')]");
     sources.set_uint ("current", 0);
     wait_until (() => buttons ().length == 2 && button (0).active);
-    assert (popover.get_current_with_variant () == "us\tdvorak");
+    assert_cmpstr (popover.get_current_with_variant (), CompareOperator.EQ, "us\tdvorak");
     wait_until (() => layout_code () == "us");
 
     // Choosing a layout in the popover is saved, and only that one stays ticked
     popover.activate_action_variant ("manager.change-layout", new Variant.uint32 (1));
-    assert (sources.get_uint ("current") == 1);
+    assert_cmpuint (sources.get_uint ("current"), CompareOperator.EQ, 1);
     wait_until (() => button (1).active && !button (0).active);
-    assert (popover.get_current_with_variant () == "de");
+    assert_cmpstr (popover.get_current_with_variant (), CompareOperator.EQ, "de");
     wait_until (() => layout_code () == "de");
     wait_until (() => "German" in (revealer (2).tooltip_markup ?? ""));
 
@@ -182,17 +182,18 @@ void test_switching () {
             click = candidate;
         }
     }
-    assert (click != null);
+    assert_nonnull (click);
     click.pressed (1, 0, 0);
-    assert (sources.get_uint ("current") == 1);
+    assert_cmpuint (sources.get_uint ("current"), CompareOperator.EQ, 1);
     click.pressed (1, 0, 0);
-    assert (sources.get_uint ("current") == 0);
+    assert_cmpuint (sources.get_uint ("current"), CompareOperator.EQ, 0);
 }
 
 void test_lock_keys () {
     var numlock = revealer (0);
     var capslock = revealer (1);
-    assert (!numlock.reveal_child && !capslock.reveal_child);
+    assert_false (numlock.reveal_child);
+    assert_false (capslock.reveal_child);
     own.set_boolean ("capslock", true);
     own.set_boolean ("numlock", true);
 
@@ -224,7 +225,8 @@ void test_layout_viewer () {
     wait_until (() => buttons ().length == 1);
 
     var show = menu_item (popover, "Show Keyboard Layout");
-    assert (show != null && menu_item (popover, "Keyboard Settings…") != null);
+    assert_nonnull (show);
+    assert_nonnull (menu_item (popover, "Keyboard Settings…"));
     show.clicked ();
     wait_until (() => FileUtils.test (viewer_log, FileTest.EXISTS));
     string ran = "";
@@ -236,12 +238,12 @@ void test_layout_viewer () {
         }
         return ran.has_suffix ("\n");
     });
-    assert (ran == "--layout=us\tdvorak\n");
+    assert_cmpstr (ran, CompareOperator.EQ, "--layout=us\tdvorak\n");
 
     // The greeter offers no way into Settings
     var greeter = new Keyboard.Widgets.PopoverWidget (GREETER);
-    assert (menu_item (greeter, "Show Keyboard Layout") != null);
-    assert (menu_item (greeter, "Keyboard Settings…") == null);
+    assert_nonnull (menu_item (greeter, "Show Keyboard Layout"));
+    assert_null (menu_item (greeter, "Keyboard Settings…"));
 }
 
 int main (string[] args) {
@@ -274,7 +276,7 @@ int main (string[] args) {
     // Starts with no layout at all, the schema's default
     indicator = new Keyboard.Indicator (SESSION);
     display = indicator.get_display_widget ();
-    assert (indicator.get_display_widget () == display);
+    assert_true (indicator.get_display_widget () == display);
     popover = (Keyboard.Widgets.PopoverWidget) indicator.get_widget ();
 
     var window = new Gtk.Window ();
