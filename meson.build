@@ -43,6 +43,17 @@ if(ibus_dep.version().version_compare('>=1.5.19'))
     add_project_arguments(['--define', 'IBUS_1_5_19'], language: 'vala')
 endif
 
+indicator_deps = [
+    dependency('glib-2.0'),
+    dependency('gobject-2.0'),
+    dependency('gio-2.0'),
+    dependency('granite-7', version: '>= 7.6.0'),
+    dependency('gtk4', version: '>= 4.20'),
+    dependency('libxml-2.0'),
+    wingpanel_dep,
+    ibus_dep,
+]
+
 shared_module(
     meson.project_name(),
     gresource,
@@ -51,22 +62,14 @@ shared_module(
     'src/LayoutButton.vala',
     'src/PopoverWidget.vala',
     config_file,
-    dependencies: [
-        dependency('glib-2.0'),
-        dependency('gobject-2.0'),
-        dependency('gio-2.0'),
-        dependency('granite-7', version: '>= 7.6.0'),
-        dependency('gtk4', version: '>= 4.20'),
-        dependency('libxml-2.0'),
-        wingpanel_dep,
-        ibus_dep,
-    ],
+    dependencies: indicator_deps,
     install: true,
     install_dir : wingpanel_indicatorsdir
 )
 
 subdir('po')
 subdir('data')
+subdir('tests')
 
 gnome.post_install(
     glib_compile_schemas: true

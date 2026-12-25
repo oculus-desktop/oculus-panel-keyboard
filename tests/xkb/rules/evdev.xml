@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A cut-down XKB registry: the names the tests expect -->
+<xkbConfigRegistry version="1.1">
+  <layoutList>
+    <layout>
+      <configItem><name>us</name><description>English (US)</description></configItem>
+      <variantList>
+        <variant><configItem><name>dvorak</name><description>English (Dvorak)</description></configItem></variant>
+      </variantList>
+    </layout>
+    <layout>
+      <configItem><name>de</name><description>German</description></configItem>
+    </layout>
+  </layoutList>
+</xkbConfigRegistry>
