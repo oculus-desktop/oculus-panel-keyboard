@@ -80,6 +80,9 @@ Keyboard.Widgets.PopoverWidget popover;
 GLib.Settings sources;
 GLib.Settings own;
 string viewer_log;
+Gtk.Window window;
+string scratch;
+string original_path;
 
 // The three revealers of the panel icon: num lock, caps lock, layout
 Gtk.Revealer revealer (int i) {
@@ -194,6 +197,9 @@ void test_lock_keys () {
     var capslock = revealer (1);
     assert_false (numlock.reveal_child);
     assert_false (capslock.reveal_child);
+    // With a layout shown beside them, so that both lock icons keep their distance from what follows
+    set_sources ("[('xkb', 'us+dvorak'), ('xkb', 'de')]");
+    wait_until (() => revealer (2).reveal_child);
     own.set_boolean ("capslock", true);
     own.set_boolean ("numlock", true);
 
@@ -246,19 +252,95 @@ void test_layout_viewer () {
     assert_null (menu_item (greeter, "Keyboard Settings…"));
 }
 
-int main (string[] args) {
+void remove_tree (string path) {
+    if (FileUtils.test (path, FileTest.IS_DIR) && !FileUtils.test (path, FileTest.IS_SYMLINK)) {
+        try {
+            var dir = Dir.open (path);
+            unowned string? name;
+            while ((name = dir.read_name ()) != null) {
+                remove_tree (Path.build_filename (path, name));
+            }
+        } catch (FileError e) {
+            error ("%s", e.message);
+        }
+    }
+    FileUtils.remove (path);
+}
+
+/* The fixture of every case: default settings, no lock keys, a fake keyboard layout viewer first on PATH, and a new
+ * indicator with its popover, shown in a window */
+void indicator_up () {
     try {
-        var dir = DirUtils.make_tmp ("keyboard-test-XXXXXX");
-        viewer_log = Path.build_filename (dir, "viewer.log");
-        var viewer = Path.build_filename (dir, "gkbd-keyboard-display");
+        scratch = DirUtils.make_tmp ("keyboard-test-XXXXXX");
+        viewer_log = Path.build_filename (scratch, "viewer.log");
+        var viewer = Path.build_filename (scratch, "gkbd-keyboard-display");
         FileUtils.set_contents (viewer, "#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\n".printf (viewer_log));
         FileUtils.chmod (viewer, 0755);
-        Environment.set_variable ("PATH", dir + ":" + Environment.get_variable ("PATH"), true);
     } catch (Error e) {
         error ("%s", e.message);
     }
+    Environment.set_variable ("PATH", scratch + ":" + original_path, true);
+    AtomicInt.set (ref gala.caps, 0);
+    AtomicInt.set (ref gala.num, 0);
+    reset_settings ();
 
+    // Starts with no layout at all, the schema's default
+    indicator = new Keyboard.Indicator (SESSION);
+    display = indicator.get_display_widget ();
+    assert_true (indicator.get_display_widget () == display);
+    popover = (Keyboard.Widgets.PopoverWidget) indicator.get_widget ();
+
+    window = new Gtk.Window ();
+    var box = new Gtk.Box (VERTICAL, 0);
+    box.append (display);
+    box.append (popover);
+    window.child = box;
+    window.present ();
+}
+
+void reset_settings () {
+    foreach (unowned var settings in new GLib.Settings[] { sources, own }) {
+        string[] keys = settings.settings_schema.list_keys ();
+        foreach (unowned var key in keys) {
+            settings.reset (key);
+        }
+    }
+}
+
+void indicator_down () {
+    window.destroy ();
+    window = null;
+    display = null;
+    popover = null;
+    indicator = null;
+    reset_settings ();
+    Environment.set_variable ("PATH", original_path, true);
+    remove_tree (scratch);
+}
+
+void add_case (TestSuite suite, string name, owned TestFixtureFunc test) {
+    suite.add (new TestCase (name, indicator_up, (owned) test, indicator_down));
+}
+
+int main (string[] args) {
+    // A session bus of our own, up before any thread is started. up () takes the display and the runtime folder away
+    // along with the session bus, so they are put back.
+    string[] names = { "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR" };
+    string?[] before = {};
+    foreach (unowned var name in names) {
+        before += Environment.get_variable (name);
+    }
+    var bus = new TestDBus (TestDBusFlags.NONE);
+    bus.up ();
+    for (var i = 0; i < names.length; i++) {
+        if (before[i] != null) {
+            Environment.set_variable (names[i], before[i], true);
+        }
+    }
+    // Nothing on the real system bus is reached either
+    Environment.set_variable ("DBUS_SYSTEM_BUS_ADDRESS", bus.get_bus_address (), true);
     if (!Gtk.init_check ()) {
+        bus.stop ();
         return 77;
     }
     Granite.init ();
@@ -273,23 +355,24 @@ int main (string[] args) {
 
     sources = new GLib.Settings ("org.gnome.desktop.input-sources");
     own = new GLib.Settings ("io.elementary.wingpanel.keyboard");
-    // Starts with no layout at all, the schema's default
-    indicator = new Keyboard.Indicator (SESSION);
-    display = indicator.get_display_widget ();
-    assert_true (indicator.get_display_widget () == display);
-    popover = (Keyboard.Widgets.PopoverWidget) indicator.get_widget ();
+    original_path = Environment.get_variable ("PATH");
 
-    var window = new Gtk.Window ();
-    var box = new Gtk.Box (VERTICAL, 0);
-    box.append (display);
-    box.append (popover);
-    window.child = box;
-    window.present ();
+    var suite = new TestSuite ("keyboard");
+    add_case (suite, "one-layout", test_one_layout);
+    add_case (suite, "names", test_layout_names);
+    add_case (suite, "switching", test_switching);
+    add_case (suite, "lock-keys", test_lock_keys);
+    add_case (suite, "layout-viewer", test_layout_viewer);
+    TestSuite.get_root ().add_suite ((owned) suite);
 
-    Test.add_func ("/keyboard/one-layout", test_one_layout);
-    Test.add_func ("/keyboard/names", test_layout_names);
-    Test.add_func ("/keyboard/switching", test_switching);
-    Test.add_func ("/keyboard/lock-keys", test_lock_keys);
-    Test.add_func ("/keyboard/layout-viewer", test_layout_viewer);
-    return Test.run ();
+    var result = Test.run ();
+    // Stop the private bus without ending this process over its connections to it
+    try {
+        Bus.get_sync (BusType.SESSION).exit_on_close = false;
+        Bus.get_sync (BusType.SYSTEM).exit_on_close = false;
+    } catch (IOError e) {
+        error ("%s", e.message);
+    }
+    bus.stop ();
+    return result;
 }
