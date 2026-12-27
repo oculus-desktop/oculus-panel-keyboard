@@ -195,6 +195,8 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         string manager_type;
         string source;
         while (iter.next ("(ss)", out manager_type, out source)) {
+            // "current" counts every source, including those that get no button
+            uint32 index = i++;
             string language = "us";
             string? layout_variant = null;
             string? button_label = null;
@@ -250,14 +252,14 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
                 button_label = language + variant;
             }
 
-            var action_target = new Variant ("u", i);
+            var action_target = new Variant ("u", index);
 
             layout_button = new LayoutButton (
                 button_label.replace ("_", "__"), //Underscores are swallowed if not doubled
                 "manager.change-layout",
                 action_target
             ) {
-                index = i,
+                index = index,
                 language_code = language,
                 layout_variant = layout_variant ?? "",
                 manager_type = manager_type,
@@ -277,8 +279,6 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
                 default:
                     assert_not_reached ();
             }
-
-            i++;
         }
 
         if (ibus_box.get_row_at_index (0) != null) {

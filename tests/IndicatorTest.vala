@@ -192,6 +192,21 @@ void test_switching () {
     assert_cmpuint (sources.get_uint ("current"), CompareOperator.EQ, 0);
 }
 
+void test_unavailable_input_method () {
+    // Without IBus its source has no button, but "current" still counts it
+    set_sources ("[('ibus', 'mozc-jp'), ('xkb', 'us'), ('xkb', 'de')]");
+    sources.set_uint ("current", 1);
+    wait_until (() => buttons ().length == 2);
+    assert_true (button (0).active);
+    assert_false (button (1).active);
+    assert_cmpstr (popover.get_current_with_variant (), CompareOperator.EQ, "us");
+
+    popover.activate_action_variant ("manager.change-layout", new Variant.uint32 (button (1).index));
+    assert_cmpuint (sources.get_uint ("current"), CompareOperator.EQ, 2);
+    wait_until (() => button (1).active && !button (0).active);
+    assert_cmpstr (popover.get_current_with_variant (), CompareOperator.EQ, "de");
+}
+
 void test_lock_keys () {
     var numlock = revealer (0);
     var capslock = revealer (1);
@@ -361,6 +376,7 @@ int main (string[] args) {
     add_case (suite, "one-layout", test_one_layout);
     add_case (suite, "names", test_layout_names);
     add_case (suite, "switching", test_switching);
+    add_case (suite, "unavailable-input-method", test_unavailable_input_method);
     add_case (suite, "lock-keys", test_lock_keys);
     add_case (suite, "layout-viewer", test_layout_viewer);
     TestSuite.get_root ().add_suite ((owned) suite);
