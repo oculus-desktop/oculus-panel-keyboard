@@ -14,11 +14,6 @@
     <p>Based on upstream work by elementary, Inc.</p>
   </description>
 
-  <screenshots>
-    <screenshot type="default">
-      <image>https://raw.githubusercontent.com/oculus-desktop/oculus-panel-keyboard/HEAD/data/screenshot.png</image>
-    </screenshot>
-  </screenshots>
 
   <url type="homepage">https://oculusdesktop.com/</url>
   <url type="bugtracker">https://github.com/oculus-desktop/os-image/issues</url>
