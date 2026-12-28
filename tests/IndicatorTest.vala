@@ -4,7 +4,7 @@
  */
 
 // The real indicator and popover, with a stand-in for Gala's lock-key service, a cut-down XKB registry and a fake
-// keyboard layout viewer on the PATH. No input method daemon runs.
+// keyboard layout viewer on the PATH. No input method daemon runs, except in the cases that bring their own.
 
 [DBus (name = "com.oculusdesktop.gala.DesktopIntegration")]
 public class FakeGala : Object {
@@ -27,6 +27,37 @@ public class FakeGala : Object {
 FakeGala gala;
 int gala_ready = 0;
 MainContext gala_context;
+// How long Gala takes to answer for its properties
+int gala_delay_ms = 0;
+
+DBusMessage? slow_gala (DBusConnection connection, owned DBusMessage message, bool incoming) {
+    if (!incoming || message.get_message_type () != DBusMessageType.METHOD_CALL) {
+        return message;
+    }
+    if (message.get_member () == "GetAll" && message.get_path () == "/com/oculusdesktop/gala/DesktopIntegration") {
+        Thread.usleep (AtomicInt.get (ref gala_delay_ms) * 1000);
+    }
+    // AccountsService too: with no settings portal, Granite asks it for the person's preferences
+    Variant? answer = null;
+    if (message.get_destination () == "org.freedesktop.Accounts" || message.get_path ().has_prefix ("/org/freedesktop/Accounts")) {
+        if (message.get_member () == "FindUserById" || message.get_member () == "FindUserByName") {
+            answer = new Variant ("(o)", "/org/freedesktop/Accounts/User1000");
+        } else if (message.get_member () == "GetAll") {
+            answer = new Variant ("(@a{sv})", new VariantBuilder (new VariantType ("a{sv}")).end ());
+        }
+    }
+    if (answer == null) {
+        return message;
+    }
+    var reply = new DBusMessage.method_reply (message);
+    reply.set_body (answer);
+    try {
+        connection.send_message (reply, DBusSendMessageFlags.NONE, null);
+    } catch (Error e) {
+        warning ("%s", e.message);
+    }
+    return null;
+}
 
 // On its own connection and thread: the indicator makes its proxy synchronously
 void* serve_gala () {
@@ -37,8 +68,11 @@ void* serve_gala () {
             Environment.get_variable ("DBUS_SESSION_BUS_ADDRESS"),
             DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION);
         connection.register_object ("/com/oculusdesktop/gala/DesktopIntegration", gala);
+        connection.add_filter (slow_gala);
         connection.call_sync ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
             new Variant ("(su)", "com.oculusdesktop.gala.DesktopIntegration", 0), null, DBusCallFlags.NONE, -1);
+        connection.call_sync ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+            new Variant ("(su)", "org.freedesktop.Accounts", 0), null, DBusCallFlags.NONE, -1);
         AtomicInt.set (ref gala_ready, 1);
         new MainLoop (gala_context).run ();
     } catch (Error e) {
@@ -267,6 +301,271 @@ void test_layout_viewer () {
     assert_null (menu_item (greeter, "Keyboard Settings…"));
 }
 
+/* The vapi takes the floating result as owned, which would free it twice once a container has it */
+[CCode (cname = "ibus_serializable_serialize_object")]
+extern unowned Variant serialize_floating (IBus.Serializable serializable);
+
+/* An IBus daemon standing on the private bus, which libibus reaches through IBUS_ADDRESS. Every call is answered on
+ * GDBus's own thread, after delay_ms for the two the popover makes. */
+class FakeIBus {
+    private DBusConnection connection;
+    private Mutex mutex;
+    private string[] engines = {};
+    private uint delay_ms = 0;
+
+    public FakeIBus (uint delay_ms) {
+        this.delay_ms = delay_ms;
+        IBus.init ();
+        var address = Environment.get_variable ("DBUS_SESSION_BUS_ADDRESS");
+        try {
+            connection = new DBusConnection.for_address_sync (address,
+                DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION);
+            connection.add_filter (answer);
+            connection.call_sync ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "RequestName", new Variant ("(su)", "org.freedesktop.IBus", 0), null, DBusCallFlags.NONE, -1);
+        } catch (Error e) {
+            error ("%s", e.message);
+        }
+        Environment.set_variable ("IBUS_ADDRESS", address, true);
+    }
+
+    /* The engines asked to be made current, oldest first */
+    public string[] chosen () {
+        mutex.lock ();
+        var copy = engines;
+        mutex.unlock ();
+        return copy;
+    }
+
+    public string last_chosen () {
+        var all = chosen ();
+        return all.length > 0 ? all[all.length - 1] : "";
+    }
+
+    private DBusMessage? answer (DBusConnection conn, owned DBusMessage message, bool incoming) {
+        if (!incoming || message.get_message_type () != DBusMessageType.METHOD_CALL) {
+            return message;
+        }
+
+        var reply = new DBusMessage.method_reply (message);
+        switch (message.get_member ()) {
+            // The engines are a property of the daemon
+            case "Get":
+                if (message.get_body ().get_child_value (1).get_string () == "Engines") {
+                    Thread.usleep (delay_ms * 1000);
+                    var list = new VariantBuilder (new VariantType ("av"));
+                    var mozc = new IBus.EngineDesc ("mozc-jp", "Mozc", "", "ja", "", "", "", "default");
+                    list.add ("v", serialize_floating (mozc));
+                    reply.set_body (new Variant.tuple ({ new Variant.variant (list.end ()) }));
+                }
+                break;
+            case "SetGlobalEngine":
+                Thread.usleep (delay_ms * 1000);
+                mutex.lock ();
+                engines += message.get_body ().get_child_value (0).get_string ();
+                mutex.unlock ();
+                break;
+        }
+
+        try {
+            conn.send_message (reply, DBusSendMessageFlags.NONE, null);
+        } catch (Error e) {
+            warning ("%s", e.message);
+        }
+        return null;
+    }
+}
+
+/* A case that needs a process of its own: libibus keeps one connection for as long as anything holds it */
+bool alone () {
+    if (GLib.Test.subprocess ()) {
+        return true;
+    }
+    GLib.Test.trap_subprocess (null, 0, 0);
+    GLib.Test.trap_assert_passed ();
+    return false;
+}
+
+void settle (uint ms = 250) {
+    var until = get_monotonic_time () + ms * TimeSpan.MILLISECOND;
+    wait_until (() => get_monotonic_time () > until);
+}
+
+/* The first widgets of a process take GTK tens of milliseconds by themselves: not what is measured here */
+void warm_up () {
+    var box = new Gtk.Box (VERTICAL, 0);
+    box.append (new Granite.HeaderLabel ("Warm up"));
+    box.append (new Granite.SwitchModelButton ("Warm up"));
+    box.append (new Wingpanel.PopoverMenuItem () { text = "Warm up" });
+    box.append (new Gtk.ListBox ());
+    var warm = new Gtk.Window () { child = box };
+    warm.present ();
+    settle ();
+    warm.destroy ();
+}
+
+/* A registry with the two usual layouts among thousands of others, or with other names for them */
+string registry (int fillers, string us = "English (US)") {
+    var xml = new StringBuilder ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xkbConfigRegistry><layoutList>");
+    for (int i = 0; i < fillers; i++) {
+        xml.append_printf ("<layout><configItem><name>x%d</name><description>Filler %d</description></configItem></layout>", i, i);
+    }
+    xml.append_printf ("<layout><configItem><name>us</name><description>%s</description></configItem></layout>", us);
+    xml.append ("<layout><configItem><name>de</name><description>German</description></configItem></layout>");
+    xml.append ("</layoutList></xkbConfigRegistry>");
+    return xml.str;
+}
+
+/* Make a registry of this process's own the one in use, and return its file */
+string use_registry (string contents) {
+    try {
+        var root = DirUtils.make_tmp ("keyboard-xkb-XXXXXX");
+        DirUtils.create (Path.build_filename (root, "rules"), 0700);
+        var file = Path.build_filename (root, "rules", "evdev.xml");
+        FileUtils.set_contents (file, contents);
+        Environment.set_variable ("XKB_CONFIG_ROOT", root, true);
+        return file;
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+}
+
+Keyboard.Indicator build_indicator () {
+    var built = new Keyboard.Indicator (SESSION);
+    built.get_display_widget ();
+    indicator = built;
+    display = built.get_display_widget ();
+    popover = (Keyboard.Widgets.PopoverWidget) built.get_widget ();
+    return built;
+}
+
+void test_registry_does_not_block () {
+    if (!alone ()) {
+        return;
+    }
+    warm_up ();
+    use_registry (registry (60000));
+    set_sources ("[('xkb', 'us'), ('xkb', 'de')]");
+
+    var stall = new Test.Stall ();
+    build_indicator ();
+    assert_cmpint ((int) stall.finish (600), CompareOperator.LT, (int) Test.Stall.LIMIT_MS);
+    wait_until (() => buttons ().length == 2 && button (0).label == "English (US)");
+    assert_cmpstr (button (1).label, CompareOperator.EQ, "German");
+}
+
+void test_registry_read_once () {
+    if (!alone ()) {
+        return;
+    }
+    var file = use_registry (registry (0));
+    set_sources ("[('xkb', 'us')]");
+    build_indicator ();
+    wait_until (() => buttons ().length == 1 && button (0).label == "English (US)");
+
+    try {
+        FileUtils.set_contents (file, registry (0, "Read again"));
+    } catch (FileError e) {
+        error ("%s", e.message);
+    }
+    set_sources ("[('xkb', 'us'), ('xkb', 'de')]");
+    wait_until (() => buttons ().length == 2);
+    assert_cmpstr (button (0).label, CompareOperator.EQ, "English (US)");
+}
+
+void test_slow_gala_does_not_block () {
+    if (!alone ()) {
+        return;
+    }
+    warm_up ();
+    AtomicInt.set (ref gala_delay_ms, 400);
+    AtomicInt.set (ref gala.caps, 1);
+    own.set_boolean ("capslock", true);
+
+    var stall = new Test.Stall ();
+    build_indicator ();
+    assert_cmpint ((int) stall.finish (900), CompareOperator.LT, (int) Test.Stall.LIMIT_MS);
+    // Its state shows once it has answered, without anything changing
+    wait_until (() => revealer (1).reveal_child);
+    own.reset ("capslock");
+}
+
+/* A daemon that accepts and then says nothing for a while */
+void test_ibus_connect_does_not_block () {
+    if (!alone ()) {
+        return;
+    }
+    warm_up ();
+    Socket server;
+    string path = "";
+    try {
+        path = Path.build_filename (DirUtils.make_tmp ("keyboard-ibus-XXXXXX"), "socket");
+        server = new Socket (SocketFamily.UNIX, SocketType.STREAM, SocketProtocol.DEFAULT);
+        server.bind (new UnixSocketAddress (path), true);
+        server.listen ();
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+    new Thread<void*> ("silent-ibus", () => {
+        try {
+            var client = server.accept ();
+            Thread.usleep (500 * 1000);
+            client.close ();
+        } catch (Error e) {
+            error ("%s", e.message);
+        }
+        return null;
+    });
+    Environment.set_variable ("IBUS_ADDRESS", "unix:path=" + path, true);
+    set_sources ("[('xkb', 'us')]");
+
+    var stall = new Test.Stall ();
+    build_indicator ();
+    assert_cmpint ((int) stall.finish (900), CompareOperator.LT, (int) Test.Stall.LIMIT_MS);
+    assert_cmpint (buttons ().length, CompareOperator.EQ, 1);
+    FileUtils.remove (path);
+}
+
+void test_ibus_calls_do_not_block () {
+    if (!alone ()) {
+        return;
+    }
+    warm_up ();
+    var ibus = new FakeIBus (300);
+    set_sources ("[('xkb', 'us'), ('ibus', 'mozc-jp')]");
+    sources.set_uint ("current", 1);
+
+    var stall = new Test.Stall ();
+    build_indicator ();
+    assert_cmpint ((int) stall.finish (1500), CompareOperator.LT, (int) Test.Stall.LIMIT_MS);
+    wait_until (() => buttons ().length == 2 && button (1).active);
+    assert_cmpstr (button (1).label, CompareOperator.EQ, "Japanese (Mozc)");
+    wait_until (() => ibus.last_chosen () == "mozc-jp");
+
+    stall = new Test.Stall ();
+    sources.set_uint ("current", 0);
+    assert_cmpint ((int) stall.finish (900), CompareOperator.LT, (int) Test.Stall.LIMIT_MS);
+    wait_until (() => button (0).active && ibus.last_chosen () == "xkb:us::eng");
+}
+
+/* Sources changed again while the engines were still being listed: only the newest are shown */
+void test_superseded_sources () {
+    if (!alone ()) {
+        return;
+    }
+    new FakeIBus (200);
+    set_sources ("[('xkb', 'us'), ('ibus', 'mozc-jp')]");
+    build_indicator ();
+    settle (100);
+    set_sources ("[('ibus', 'mozc-jp'), ('xkb', 'de')]");
+    settle (50);
+    set_sources ("[('xkb', 'de')]");
+    wait_until (() => buttons ().length == 1 && button (0).label == "German");
+    settle (900);
+    assert_cmpint (buttons ().length, CompareOperator.EQ, 1);
+    assert_cmpstr (button (0).label, CompareOperator.EQ, "German");
+}
+
 void remove_tree (string path) {
     if (FileUtils.test (path, FileTest.IS_DIR) && !FileUtils.test (path, FileTest.IS_SYMLINK)) {
         try {
@@ -323,6 +622,10 @@ void reset_settings () {
 }
 
 void indicator_down () {
+    // Also called for a case that a filtered run leaves out, which was never set up
+    if (window == null) {
+        return;
+    }
     window.destroy ();
     window = null;
     display = null;
@@ -335,6 +638,11 @@ void indicator_down () {
 
 void add_case (TestSuite suite, string name, owned TestFixtureFunc test) {
     suite.add (new TestCase (name, indicator_up, (owned) test, indicator_down));
+}
+
+/* A case that builds its own indicator, after arranging what it talks to */
+void add_plain_case (TestSuite suite, string name, owned TestFixtureFunc test) {
+    suite.add (new TestCase (name, () => {}, (owned) test, () => {}));
 }
 
 int main (string[] args) {
@@ -352,21 +660,25 @@ int main (string[] args) {
             Environment.set_variable (names[i], before[i], true);
         }
     }
+    Environment.set_variable ("GDK_DEBUG", "no-portals", true);
+    // Nor the person's input method daemon
+    Environment.set_variable ("IBUS_ADDRESS", "unix:path=/nonexistent/ibus", true);
     // Nothing on the real system bus is reached either
     Environment.set_variable ("DBUS_SYSTEM_BUS_ADDRESS", bus.get_bus_address (), true);
-    if (!Gtk.init_check ()) {
-        bus.stop ();
-        return 77;
-    }
-    Granite.init ();
-    Test.init (ref args);
-    Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
-
+    // Serving before GTK starts: Granite asks for the AccountsService part of it
     gala = new FakeGala ();
     new Thread<void*> ("gala", serve_gala);
     while (AtomicInt.get (ref gala_ready) == 0) {
         Thread.usleep (1000);
     }
+
+    if (!Gtk.init_check ()) {
+        bus.stop ();
+        return 77;
+    }
+    Granite.init ();
+    GLib.Test.init (ref args);
+    Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
 
     sources = new GLib.Settings ("org.gnome.desktop.input-sources");
     own = new GLib.Settings ("io.elementary.wingpanel.keyboard");
@@ -379,9 +691,15 @@ int main (string[] args) {
     add_case (suite, "unavailable-input-method", test_unavailable_input_method);
     add_case (suite, "lock-keys", test_lock_keys);
     add_case (suite, "layout-viewer", test_layout_viewer);
+    add_plain_case (suite, "registry-does-not-block", test_registry_does_not_block);
+    add_plain_case (suite, "registry-read-once", test_registry_read_once);
+    add_plain_case (suite, "slow-gala", test_slow_gala_does_not_block);
+    add_plain_case (suite, "ibus-connect", test_ibus_connect_does_not_block);
+    add_plain_case (suite, "ibus-calls", test_ibus_calls_do_not_block);
+    add_plain_case (suite, "ibus-superseded", test_superseded_sources);
     TestSuite.get_root ().add_suite ((owned) suite);
 
-    var result = Test.run ();
+    var result = GLib.Test.run ();
     // Stop the private bus without ending this process over its connections to it
     try {
         Bus.get_sync (BusType.SESSION).exit_on_close = false;
@@ -390,5 +708,6 @@ int main (string[] args) {
         error ("%s", e.message);
     }
     bus.stop ();
-    return result;
+    // Disposing of the bus would wait half a minute for the connections still held
+    Process.exit (result);
 }

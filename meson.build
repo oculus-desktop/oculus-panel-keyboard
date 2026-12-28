@@ -61,6 +61,7 @@ shared_module(
     'src/Indicator.vala',
     'src/LayoutButton.vala',
     'src/PopoverWidget.vala',
+    'src/XkbRegistry.vala',
     config_file,
     dependencies: indicator_deps,
     install: true,

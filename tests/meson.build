@@ -18,13 +18,15 @@ test(
     executable(
         'test-indicator',
         'IndicatorTest.vala',
+        'Stall.vala',
         src / 'DesktopIntegration.vala',
         src / 'Indicator.vala',
         src / 'LayoutButton.vala',
         src / 'PopoverWidget.vala',
+        src / 'XkbRegistry.vala',
         gresource,
         config_file,
-        dependencies: indicator_deps,
+        dependencies: indicator_deps + [dependency('gio-unix-2.0')],
         build_by_default: false,
     ),
     env: [

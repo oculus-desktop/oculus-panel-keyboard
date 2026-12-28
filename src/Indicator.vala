@@ -13,7 +13,7 @@ public class Keyboard.Indicator : Wingpanel.Indicator {
     private Keyboard.Widgets.PopoverWidget popover_widget;
     private Gtk.Label layouts_icon;
     private Gtk.Revealer layouts_revealer;
-    private DesktopIntegration desktop_integration;
+    private DesktopIntegration? desktop_integration = null;
 
     public Indicator (Wingpanel.ServerType server_type) {
         GLib.Intl.bindtextdomain (Constants.GETTEXT_PACKAGE, Constants.LOCALEDIR);
@@ -26,12 +26,24 @@ public class Keyboard.Indicator : Wingpanel.Indicator {
     }
 
     construct {
+        connect_to_gala.begin ();
+    }
+
+    private async void connect_to_gala () {
         try {
-            desktop_integration = Bus.get_proxy_sync (SESSION , "com.oculusdesktop.gala.DesktopIntegration", "/com/oculusdesktop/gala/DesktopIntegration");
-            desktop_integration.caps_lock_state_changed.connect (update_visibility);
-            desktop_integration.num_lock_state_changed.connect (update_visibility);
+            desktop_integration = yield Bus.get_proxy (
+                SESSION, "com.oculusdesktop.gala.DesktopIntegration", "/com/oculusdesktop/gala/DesktopIntegration"
+            );
         } catch (Error e) {
             warning ("Couldn't connect to DesktopIntegration interface: %s", e.message);
+            return;
+        }
+
+        desktop_integration.caps_lock_state_changed.connect (update_visibility);
+        desktop_integration.num_lock_state_changed.connect (update_visibility);
+        // Otherwise the first showing of the icon does this
+        if (indicator_box != null) {
+            update_visibility.begin ();
         }
     }
 

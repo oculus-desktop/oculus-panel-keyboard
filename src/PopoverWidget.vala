@@ -41,6 +41,9 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
     private Granite.SwitchModelButton ibus_header;
 
     private IBus.Bus bus;
+    private XkbRegistry? registry = null;
+    // Counts the fillings of the lists, so that one overtaken by a newer one is dropped
+    private uint generation = 0;
 
     public PopoverWidget (Wingpanel.ServerType server_type) {
         Object (server_type: server_type);
@@ -50,7 +53,8 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         orientation = VERTICAL;
 
         IBus.init ();
-        bus = new IBus.Bus ();
+        // Connecting happens in the background, and is announced by "connected"
+        bus = new IBus.Bus.@async ();
 
         xkb_box = new Gtk.ListBox ();
 
@@ -110,17 +114,17 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         }
 
         bus.connected.connect (() => {
-            populate_layouts ();
+            populate_layouts.begin ();
         });
 
         bus.disconnected.connect (() => {
-            populate_layouts ();
+            populate_layouts.begin ();
         });
 
         settings = new GLib.Settings ("org.gnome.desktop.input-sources");
 
         settings.changed["sources"].connect (() => {
-            populate_layouts ();
+            populate_layouts.begin ();
         });
 
         settings.changed["current"].connect_after (() => {
@@ -149,7 +153,7 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
 
         insert_action_group ("manager", actions);
 
-        populate_layouts ();
+        populate_layouts.begin ();
     }
 
     private void show_settings () {
@@ -170,7 +174,25 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         }
     }
 
-    private void populate_layouts () {
+    private async void populate_layouts () {
+        var filling = ++generation;
+
+        // What is needed first, so that the lists are then replaced in one go
+        var names = yield XkbRegistry.load (get_xml_rules_file_path ());
+#if IBUS_1_5_19
+        List<IBus.EngineDesc> listed = null;
+#else
+        List<weak IBus.EngineDesc> listed = null;
+#endif
+        if (bus.is_connected ()) {
+            listed = yield list_engines ();
+        }
+
+        if (filling != generation) {
+            return;
+        }
+        registry = names;
+
         while (xkb_box.get_row_at_index (0) != null) {
             xkb_box.remove (xkb_box.get_row_at_index (0));
         }
@@ -183,9 +205,8 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         ibus_box_revealer.reveal_child = false;
 
         var source_list = settings.get_value ("sources");
-        engines = null;
+        engines = (owned) listed;
         if (bus.is_connected ()) {
-            engines = bus.list_engines ();
             set_ibus_engine (XKB_MANAGER_TYPE, "");
         }
 
@@ -314,10 +335,10 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         switch (manager) {
             case XKB_MANAGER_TYPE:
                 //This engine just echo keys so this results in the current xkb keyboard layout set by Gala being used
-                bus.set_global_engine ("xkb:us::eng");
+                bus.set_global_engine_async.begin ("xkb:us::eng", -1, null);
                 break;
             case IBUS_MANAGER_TYPE:
-                bus.set_global_engine (source);
+                bus.set_global_engine_async.begin (source, -1, null);
                 break;
             default:
                 warning ("unrecognised input manager %s", manager);
@@ -325,47 +346,31 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         }
     }
 
+#if IBUS_1_5_19
+    private async List<IBus.EngineDesc> list_engines () {
+#else
+    private async List<weak IBus.EngineDesc> list_engines () {
+#endif
+        SourceFunc resume = list_engines.callback;
+        AsyncResult? result = null;
+        bus.list_engines_async.begin (-1, null, (obj, res) => {
+            result = res;
+            resume ();
+        });
+        yield;
+
+        try {
+            return bus.list_engines_async_finish (result);
+        } catch (Error e) {
+            warning ("Couldn't list the input methods: %s", e.message);
+            return new List<IBus.EngineDesc> ();
+        }
+    }
+
+    // Null until the registry has been read
     public string? get_name_for_xkb_layout (string language, string? variant) {
         debug ("get_name_for_xkb_layout (%s, %s)", language, variant);
-        Xml.Doc* doc = Xml.Parser.parse_file (get_xml_rules_file_path ());
-        if (doc == null) {
-            critical ("'%s' not found or permissions incorrect\n", XKB_RULES_FILE);
-            return null;
-        }
-
-        Xml.XPath.Context cntx = new Xml.XPath.Context (doc);
-        string xpath = "";
-
-        if (variant == null) {
-            xpath = @"/xkbConfigRegistry/layoutList/layout/configItem/name[text()='$language']/../description";
-        } else {
-            xpath = @"/xkbConfigRegistry/layoutList/layout/configItem/name[text()='$language']/../../variantList/variant/configItem/name[text()='$variant']/../description"; //vala-lint=line-length
-        }
-
-        Xml.XPath.Object* res = cntx.eval_expression (xpath);
-
-        if (res == null) {
-            delete doc;
-            critical ("Unable to parse '%s'", XKB_RULES_FILE);
-            return null;
-        }
-
-        if (res->type != Xml.XPath.ObjectType.NODESET || res->nodesetval == null) {
-            delete res;
-            delete doc;
-            warning ("No name for %s: %s found in '%s'", language, variant, XKB_RULES_FILE);
-            return null;
-        }
-
-        string? name = null;
-        Xml.Node* node = res->nodesetval->item (0);
-        if (node != null) {
-            name = dgettext ("xkeyboard-config", node->get_content ());
-        }
-
-        delete res;
-        delete doc;
-        return name;
+        return registry == null ? null : registry.name_for (language, variant);
     }
 
     public string get_current_with_variant () {
