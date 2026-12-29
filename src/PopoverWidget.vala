@@ -65,7 +65,7 @@ public class Keyboard.Widgets.PopoverWidget : Gtk.Box {
         ibus_header = new Granite.SwitchModelButton (_("Input Method")) {
             active = true
         };
-        ibus_header.add_css_class (Granite.STYLE_CLASS_H4_LABEL);
+        ibus_header.add_css_class ("title-4");
 
         var ibus_separator = new Gtk.Separator (HORIZONTAL) {
             margin_top = 3,
